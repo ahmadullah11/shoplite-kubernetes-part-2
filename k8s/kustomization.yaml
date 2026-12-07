@@ -23,3 +23,10 @@ resources:
   - frontend/configmap.yaml
   - frontend/deployment.yaml
   - frontend/service.yaml
+  - networkpolicies/networkpolicies.yaml
+  - ingress/ingress.yaml
+  - hpa/hpa.yaml
+  - loadgen/configmap.yaml
+  - loadgen/deployment.yaml
+  - backup/pvc.yaml
+  - backup/cronjob.yaml

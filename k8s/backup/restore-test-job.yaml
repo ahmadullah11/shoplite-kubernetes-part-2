@@ -1,0 +1,112 @@
+# TEMPORARY verification Job -- deliberately NOT listed in kustomization.yaml.
+#
+# Apply it only while testing a backup, then delete it:
+#   kubectl apply -f k8s/backup/restore-test-job.yaml
+#   kubectl -n shoplite wait --for=condition=complete job/db-restore-check --timeout=300s
+#   kubectl -n shoplite logs job/db-restore-check
+#   kubectl -n shoplite delete job/db-restore-check
+#
+# It loads the newest gzip SQL dump into a new database named "restore_check",
+# then prints the order count in both restore_check and shopdb so the two can be
+# compared. It never writes to shopdb or the postgres-data PVC.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-restore-check
+  namespace: shoplite
+  labels:
+    app: db-restore-check
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: restore-test
+    app.kubernetes.io/part-of: shoplite
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app: db-restore-check
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/component: restore-test
+        app.kubernetes.io/part-of: shoplite
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: restore-check
+          image: postgres:17-alpine
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              set -o pipefail
+
+              LATEST="$(ls -1t /backups/shopdb-*.sql.gz | head -n 1)"
+              test -n "${LATEST}"
+              echo "Using backup: ${LATEST}"
+              gzip -t "${LATEST}"
+
+              TEST_DB="restore_check"
+              export PGDATABASE="postgres"
+
+              echo "Recreating database ${TEST_DB}"
+              psql -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${TEST_DB}\";"
+              psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${TEST_DB}\";"
+
+              echo "Loading ${LATEST} into ${TEST_DB}"
+              gunzip -c "${LATEST}" | psql -v ON_ERROR_STOP=1 -d "${TEST_DB}"
+
+              echo "Order count in ${TEST_DB}:"
+              psql -v ON_ERROR_STOP=1 -d "${TEST_DB}" -tAc "SELECT count(*) FROM orders;"
+              echo "Order count in shopdb:"
+              psql -v ON_ERROR_STOP=1 -d shopdb -tAc "SELECT count(*) FROM orders;"
+              echo "Restore check passed; shopdb was not modified."
+          env:
+            - name: PGHOST
+              value: postgres
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              valueFrom:
+                configMapKeyRef:
+                  name: shoplite-config
+                  key: DB_USER
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: shoplite-db
+                  key: password
+          volumeMounts:
+            - name: backups
+              mountPath: /backups
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: backups
+          persistentVolumeClaim:
+            claimName: db-backups
+        - name: tmp
+          emptyDir: {}

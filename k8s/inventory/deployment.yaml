@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/component: backend
     app.kubernetes.io/part-of: shoplite
 spec:
-  replicas: 1
+  # No replicas field: the HPA owns the replica count.
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
@@ -105,27 +105,32 @@ spec:
             exec:
               command: ["/inventory", "-healthcheck"]
             periodSeconds: 2
-            timeoutSeconds: 5
+            timeoutSeconds: 10
             failureThreshold: 30
           readinessProbe:
             exec:
               command: ["/inventory", "-healthcheck"]
             periodSeconds: 5
-            timeoutSeconds: 5
+            timeoutSeconds: 10
             failureThreshold: 3
           livenessProbe:
             exec:
               command: ["/inventory", "-healthcheck"]
             periodSeconds: 10
-            timeoutSeconds: 5
+            timeoutSeconds: 10
             failureThreshold: 3
           resources:
+            # The brief's starting request was 50m, but this Go service's idle
+            # usage varied up to ~55m on this node (health probes, GC and
+            # runtime bursts). That left no headroom, so the HPA stayed at
+            # maximum with no traffic. 150m keeps normal idle well below the
+            # 60% target and only scales when real load arrives.
             requests:
-              cpu: 25m
+              cpu: 150m
               memory: 32Mi
             limits:
-              cpu: 200m
-              memory: 128Mi
+              cpu: 250m
+              memory: 64Mi
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532

@@ -1,4 +1,5 @@
-# The frontend is the only public workload (NodePort). It runs the stock
+# The frontend is the public workload, reached only through the Traefik Ingress.
+# It runs the stock
 # nginx:alpine image, which starts as root to bind port 80 and then drops its
 # worker processes to the nginx user. Running it non-root would require the
 # nginx-unprivileged image and a port change; that is documented as an optional
@@ -13,7 +14,8 @@ metadata:
     app.kubernetes.io/component: frontend
     app.kubernetes.io/part-of: shoplite
 spec:
-  replicas: 1
+  # No replicas field: the HPA owns the replica count. Leaving it out means a
+  # later `kubectl apply` cannot reset the size the autoscaler chose.
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
@@ -77,11 +79,12 @@ spec:
               exec:
                 command: ["sh", "-c", "sleep 5"]
           resources:
+            # CPU request is the HPA baseline: 60% of 50m = 30m per Pod.
             requests:
-              cpu: 25m
-              memory: 32Mi
+              cpu: 50m
+              memory: 64Mi
             limits:
-              cpu: 100m
+              cpu: 200m
               memory: 128Mi
       volumes:
         - name: nginx-config

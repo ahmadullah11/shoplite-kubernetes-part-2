@@ -1,9 +1,8 @@
-# NodePort makes the frontend reachable from outside the cluster on every node.
-# With the Minikube Docker driver, use `minikube service frontend -n shoplite
-# --url`; the node IP 192.168.49.2 is usually not directly routable from Windows.
+# ClusterIP only: Traefik is the single entry point into ShopLite.
 #
-# Only the frontend is exposed. catalog, inventory, orders and postgres are
-# ClusterIP-only.
+# The Ingress (k8s/ingress/ingress.yaml) routes shoplite.test to this Service on
+# port 80. No ShopLite Service is a NodePort or LoadBalancer; MetalLB gives the
+# Traefik Service in the traefik namespace its external address instead.
 apiVersion: v1
 kind: Service
 metadata:
@@ -14,7 +13,7 @@ metadata:
     app.kubernetes.io/component: frontend
     app.kubernetes.io/part-of: shoplite
 spec:
-  type: NodePort
+  type: ClusterIP
   selector:
     app.kubernetes.io/name: frontend
     app.kubernetes.io/instance: shoplite
@@ -22,4 +21,3 @@ spec:
     - name: http
       port: 80
       targetPort: http
-      nodePort: 30080

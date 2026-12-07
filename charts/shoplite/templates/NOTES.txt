@@ -1,0 +1,25 @@
+ShopLite Helm chart rendered for namespace {{ .Release.Namespace }}.
+
+The chart expects the database Secret:
+
+  {{ .Values.secret.existingSecret }}
+
+to already exist (create it with scripts/k8s-secret.sh). It never creates or
+prints the password. Traefik, MetalLB and metrics-server are cluster add-ons
+and are not part of this chart.
+
+Check the result:
+
+  kubectl get ingress -n {{ .Release.Namespace }}
+  kubectl get hpa -n {{ .Release.Namespace }}
+  kubectl get cronjob db-backup -n {{ .Release.Namespace }}
+  kubectl get networkpolicy -n {{ .Release.Namespace }}
+
+Open the shop through Traefik:
+
+  curl -I -H 'Host: {{ .Values.ingress.host }}' http://<traefik-external-ip>
+
+Start the load generator by hand:
+
+  kubectl scale deployment/loadgen -n {{ .Release.Namespace }} --replicas=1
+  kubectl scale deployment/loadgen -n {{ .Release.Namespace }} --replicas=0

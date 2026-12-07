@@ -1,7 +1,8 @@
 # ShopLite
 
 A tiny online shop split into five containers. The application is deliberately
-minimal; the real work in this project is the Docker / AWS / CI side.
+minimal; the real work in this project is the Docker / Kubernetes / AWS / CI
+side.
 
 | Service   | Folder               | Stack                  | Port | Table      | Endpoints                                                     |
 |-----------|----------------------|------------------------|------|------------|---------------------------------------------------------------|
@@ -42,33 +43,92 @@ cd frontend && npm install && npm run dev                  # :5173
 The inventory binary also supports `inventory-service -healthcheck`, which
 calls its own `/health` and exits 0/1, for use in a distroless `HEALTHCHECK`.
 
-## Local Kubernetes (Minikube)
+## ShopLite on Kubernetes, Part 2
 
-The `k8s/` directory deploys the same five containers to a local Minikube
-cluster in the `shoplite` namespace. It uses only native Kubernetes resources
-(no Helm, no Compose):
+Part 2 makes the local deployment production-shaped:
 
-| Resource | Purpose |
-|----------|---------|
-| namespace `shoplite` | Isolates this deployment from anything else in the cluster. |
-| StatefulSet `postgres` + PVC `postgres-data` | Single-replica PostgreSQL with stable storage. The PVC is standalone, so deleting the StatefulSet does **not** delete the data. |
-| Deployments `catalog`, `inventory`, `orders` + ClusterIP Services | Backends, reachable only inside the cluster. |
-| Deployment `frontend` + NodePort Service | The only publicly exposed workload (port `30080`). Nginx proxies `/api/catalog`, `/api/inventory`, `/api/orders` to the backends. |
-| ConfigMaps | Non-secret settings, schema/seed SQL, and the Kubernetes-specific Nginx config. |
-| Secret `shoplite-db` | Database password. Generated locally, git-ignored, never committed. |
+- **Traefik is the only way in.** MetalLB gives the Traefik Service an external
+  address, the Ingress routes `shoplite.test` to the frontend, and every
+  ShopLite Service is `ClusterIP`.
+- **Every workload has requests and limits**, and `frontend`, `catalog`,
+  `inventory` and `orders` each have a `HorizontalPodAutoscaler`
+  (2–5 replicas, 60% CPU, 60-second scale-down).
+- **A load generator** sends traffic to the frontend Service from inside the
+  cluster and can target any backend path.
+- **`db-backup`** dumps PostgreSQL to a dedicated `db-backups` PVC every night
+  at 02:00 Asia/Karachi and keeps the newest seven files.
+- **NetworkPolicies** restrict each workload to the traffic it actually needs.
+- **`charts/shoplite`** packages the same objects as a bonus Helm chart.
+
+The full operating notes, test commands and expected output are in
+[`docs/kubernetes-part-2.md`](docs/kubernetes-part-2.md). The recorded test run
+is in [`docs/evidence/part2-tests.md`](docs/evidence/part2-tests.md).
 
 ### Prerequisites
 
 - Docker Desktop (or another Docker daemon) running.
-- `minikube`, `kubectl` and `bash` on `PATH`.
-- A running cluster started with the Docker driver:
+- `minikube`, `kubectl`, `helm` and `bash` on `PATH`.
+- A minikube profile named `shoplite`, started with Calico so NetworkPolicies
+  are enforced:
 
   ```bash
-  minikube start --driver=docker
-  kubectl config current-context   # must print "minikube"
+  minikube start -p shoplite --cni=calico
+  kubectl config current-context      # must print "shoplite"
   ```
 
-### 1. Build and load the images
+### 1. Install MetalLB
+
+MetalLB hands out LoadBalancer addresses on a cluster with no cloud provider.
+The Helm release is already used in this repository; the pool objects live in
+`k8s/metallb/`.
+
+```bash
+helm repo add metallb https://metallb.github.io/metallb
+helm repo update
+helm upgrade --install metallb metallb/metallb \
+  --namespace metallb-system --create-namespace \
+  --version 0.16.2
+
+# Wait for the controller and speaker, then apply the pool.
+kubectl -n metallb-system rollout status deployment/metallb-controller --timeout=180s
+kubectl apply -f k8s/metallb/
+```
+
+`k8s/metallb/ipaddresspool.yaml` uses `192.168.49.200-192.168.49.210`, which is
+inside minikube's Docker subnet (`minikube ip -p shoplite` is `192.168.49.2`).
+`l2advertisement.yaml` advertises that pool on layer 2.
+
+> If you prefer the addon, `minikube addons enable metallb -p shoplite` also
+> works, but the IP pool must still be configured. This repository uses the
+> Helm release plus the two objects in `k8s/metallb/`.
+
+### 2. Install Traefik and metrics-server
+
+Traefik chart `42.3.0`, with its Service left as `LoadBalancer`:
+
+```bash
+helm repo add traefik https://traefik.github.io/charts
+helm repo update
+helm upgrade --install traefik traefik/traefik \
+  --namespace traefik --create-namespace \
+  --version 42.3.0 \
+  --set service.type=LoadBalancer
+
+minikube addons enable metrics-server -p shoplite
+```
+
+Wait for the external address:
+
+```bash
+kubectl -n traefik get svc traefik
+# NAME      TYPE           CLUSTER-IP     EXTERNAL-IP      PORT(S)
+# traefik   LoadBalancer   10.96.x.x      192.168.49.200   80:3xxxx/TCP,443:3xxxx/TCP
+
+LB=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+echo "$LB"
+```
+
+### 3. Build and load the images
 
 The manifests use locally built images named `shoplite-*:local` with
 `imagePullPolicy: IfNotPresent`. Minikube cannot see Docker Desktop's image
@@ -84,15 +144,13 @@ minikube image load shoplite-catalog:local
 minikube image load shoplite-inventory:local
 minikube image load shoplite-orders:local
 minikube image load shoplite-frontend:local
-
-minikube image ls | grep shoplite   # confirm all four are present
 ```
 
-### 2. Create the database Secret
+### 4. Create the database Secret
 
 The Secret is intentionally not in Git. This script creates the namespace if
-needed, generates a random hex password, writes
-`k8s/database/secret.yaml` (mode `600`, git-ignored) and applies it:
+needed, generates a random hex password, writes `k8s/database/secret.yaml`
+(mode `600`, git-ignored) and applies it:
 
 ```bash
 bash scripts/k8s-secret.sh
@@ -101,67 +159,151 @@ bash scripts/k8s-secret.sh
 It refuses to rotate the password while the `postgres-data` PVC exists,
 because PostgreSQL only reads `POSTGRES_PASSWORD` on first initialisation.
 
-### 3. Deploy
+### 5. Deploy
 
 ```bash
 kubectl apply -k k8s/
 ```
 
-Wait for the database first, then for the application:
+Wait for the database first, then the application:
 
 ```bash
 kubectl -n shoplite rollout status statefulset/postgres --timeout=180s
-kubectl -n shoplite rollout status deployment/catalog --timeout=120s
-kubectl -n shoplite rollout status deployment/inventory --timeout=120s
-kubectl -n shoplite rollout status deployment/orders --timeout=180s
-kubectl -n shoplite rollout status deployment/frontend --timeout=120s
+kubectl -n shoplite rollout status deployment/catalog --timeout=180s
+kubectl -n shoplite rollout status deployment/inventory --timeout=180s
+kubectl -n shoplite rollout status deployment/orders --timeout=240s
+kubectl -n shoplite rollout status deployment/frontend --timeout=180s
 ```
 
-Or watch everything settle:
+The four application Deployments deliberately have no `replicas` field; the
+HPAs own their size and start them at the minimum of two. `loadgen` is at zero
+replicas in Git.
+
+### 6. Open the shop through Traefik
+
+The MetalLB VIP is reachable only from the machine that runs minikube. On the
+same machine, add the address to the hosts file:
+
+```text
+192.168.49.200  shoplite.test
+```
+
+On Windows, edit `C:\Windows\System32\drivers\etc\hosts` as Administrator, then:
+
+```powershell
+ipconfig /flushdns
+Start-Process http://shoplite.test
+```
+
+If the VIP is not routable from your host, run an elevated
+`minikube tunnel -p shoplite` and keep it open. The verified fallback is a
+port-forward through Traefik; use `127.0.0.1 shoplite.test` and browse
+`http://shoplite.test:18080`:
+
+```powershell
+kubectl port-forward -n traefik svc/traefik 18080:80 --address 127.0.0.1
+```
+
+Test without editing hosts:
 
 ```bash
-kubectl -n shoplite get pods -w
-kubectl -n shoplite get pvc,svc
+curl -I -H 'Host: shoplite.test' "http://${LB}"
+curl -i  "http://${LB}"                 # 404 from Traefik: unknown host
+curl -H 'Host: shoplite.test' "http://${LB}/api/catalog/health"
 ```
 
-Expected: `postgres-0` is `Running` and its PVC is `Bound`; the four
-Deployments each have one `1/1 Running` Pod; only the `frontend` Service is
-`NodePort`, the rest are `ClusterIP`.
+### 7. Run the load test
 
-### 4. Open the shop
+`k8s/loadgen/configmap.yaml` holds `TARGET_URL`, `CONCURRENCY` and `DURATION`.
+Change the path to choose the backend under pressure:
 
-The Docker-driver node IP is usually not routable from the host, so use
-Minikube's tunnel (keep this terminal open):
+| Backend   | `TARGET_URL`                              |
+|-----------|-------------------------------------------|
+| catalog   | `http://frontend/api/catalog/products`    |
+| inventory | `http://frontend/api/inventory/stock/1`   |
+| orders    | `http://frontend/api/orders/orders`       |
 
 ```bash
-minikube service frontend -n shoplite --url
+kubectl -n shoplite edit configmap loadgen-config
+kubectl -n shoplite rollout restart deployment/loadgen
+
+kubectl -n shoplite scale deployment/loadgen --replicas=1
+kubectl -n shoplite get hpa -w
 ```
 
-Alternatively, port-forward the Service:
+The frontend scales too, because every request passes through it. Stop the load
+and watch the HPAs return to two replicas within a few minutes:
 
 ```bash
-kubectl -n shoplite port-forward svc/frontend 8088:80
-# then open http://127.0.0.1:8088
+kubectl -n shoplite scale deployment/loadgen --replicas=0
+kubectl -n shoplite get hpa -w
 ```
 
-### 5. Verify
+### 8. Back up and restore PostgreSQL
+
+The CronJob runs at 02:00 `Asia/Karachi`, writes
+`/backups/shopdb-YYYY-MM-DD-HHMM.sql.gz` to the `db-backups` PVC, and deletes
+all but the newest seven files.
 
 ```bash
-# Frontend and backend health through the public Nginx path
-curl http://127.0.0.1:8088/healthz
-curl http://127.0.0.1:8088/api/catalog/health
-curl http://127.0.0.1:8088/api/inventory/health
-curl http://127.0.0.1:8088/api/orders/health
+# Trigger one backup now.
+kubectl create job --from=cronjob/db-backup dbbackup-now -n shoplite
+kubectl -n shoplite wait --for=condition=complete job/dbbackup-now --timeout=300s
+kubectl -n shoplite logs job/dbbackup-now
 
-# Full order flow (creates an order and decrements stock)
-bash scripts/k8s-e2e.sh http://127.0.0.1:8088
-
-# 409 (not enough stock) and 400 (unknown product); leaves data unchanged
-bash scripts/k8s-negative-tests.sh http://127.0.0.1:8088
+# List the dump files on the PVC (postgres-0 does not mount it).
+kubectl -n shoplite run backup-ls --rm -it --restart=Never \
+  --image=postgres:17-alpine \
+  --overrides='{"spec":{"containers":[{"name":"backup-ls","image":"postgres:17-alpine","command":["sh","-c","ls -lh /backups"],"volumeMounts":[{"name":"backups","mountPath":"/backups"}]}],"volumes":[{"name":"backups","persistentVolumeClaim":{"claimName":"db-backups"}}]}}'
 ```
 
-`scripts/k8s-e2e.sh` changes data on every run: it creates an order and
-reserves stock. The default is one Keyboard order (product `1`, quantity `2`).
+Restore the newest dump into a separate `restore_check` database and compare
+the order counts:
+
+```bash
+kubectl apply -f k8s/backup/restore-test-job.yaml
+kubectl -n shoplite wait --for=condition=complete job/db-restore-check --timeout=300s
+kubectl -n shoplite logs job/db-restore-check
+kubectl -n shoplite delete job/db-restore-check
+```
+
+The restore Job never writes to `shopdb` or the `postgres-data` PVC.
+
+### 9. Bonus: Helm chart
+
+The chart in `charts/shoplite` installs the same objects except the Secret.
+`values-local.yaml` holds the cluster-specific settings (local images, existing
+PVCs, Traefik host, backup schedule and retention, load-generator target).
+
+```bash
+helm lint charts/shoplite
+helm template shoplite charts/shoplite \
+  --namespace shoplite -f charts/shoplite/values-local.yaml
+
+# Adopt the running native objects instead of deleting them. Helm 4 applies
+# with server-side apply, so also pass --force-conflicts when a field is still
+# owned by a previous "kubectl apply".
+helm upgrade --install shoplite charts/shoplite \
+  --namespace shoplite -f charts/shoplite/values-local.yaml \
+  --take-ownership --force-conflicts
+
+helm list -n shoplite
+helm upgrade shoplite charts/shoplite -n shoplite \
+  -f charts/shoplite/values-local.yaml --set hpa.maxReplicas=6
+helm history shoplite -n shoplite
+helm rollback shoplite 1 -n shoplite
+```
+
+### Verify
+
+```bash
+kubectl -n traefik get svc traefik           # LoadBalancer + EXTERNAL-IP
+kubectl -n shoplite get svc                  # every Service ClusterIP
+kubectl -n shoplite get hpa                  # 4 HPAs, TARGETS not <unknown>
+kubectl -n shoplite top pods                 # CPU/memory for every Pod
+kubectl -n shoplite get cronjob db-backup
+kubectl -n shoplite get pvc                  # postgres-data, db-backups Bound
+```
 
 ### Update a service
 
@@ -176,84 +318,45 @@ kubectl -n shoplite rollout restart deployment/catalog
 kubectl -n shoplite rollout status deployment/catalog
 ```
 
-### Roll back a Deployment
-
-```bash
-kubectl -n shoplite rollout history deployment/catalog
-kubectl -n shoplite rollout undo deployment/catalog
-kubectl -n shoplite rollout status deployment/catalog
-```
-
 ### Troubleshooting
 
 | Symptom | Likely cause and fix |
 |---------|----------------------|
 | `ErrImageNeverPull` / `ImagePullBackOff` | The image is not inside Minikube, or the name/tag does not match. Re-run `docker build` and `minikube image load`, then `kubectl rollout restart`. |
 | `CrashLoopBackOff` | Check `kubectl -n shoplite logs deploy/<name> --previous` and `kubectl -n shoplite describe pod <pod>`. |
-| `Pending` Pod | Not enough CPU/memory, or the PVC is not `Bound`. Check `kubectl -n shoplite describe pod <pod>` and `kubectl -n shoplite get pvc`. |
-| PVC stuck `Pending` | Confirm a default StorageClass exists: `kubectl get storageclass`. Minikube's `standard` class is used implicitly. |
-| Catalog/orders return `503` from `/health` | PostgreSQL is not ready yet. Check `kubectl -n shoplite logs postgres-0` and wait for `pg_isready`. |
-| Nginx returns `502`/`503` with `{"error":"backend service unavailable"}` | A backend Service has no ready endpoints. Check `kubectl -n shoplite get endpoints` and the backend Pods. |
-| Frontend loads but API calls fail | Inspect the Nginx config in the `frontend-nginx` ConfigMap. The ConfigMap is mounted with `subPath`, so restart the Deployment after editing it. |
-| `postgres-0` restarts or is deleted | Data is on the PVC and survives. The backends briefly log connection errors and recover; catalog handles the dropped idle connection without exiting. |
-| `minikube service` URL does not open | The command keeps a tunnel open; leave it running. Otherwise use `kubectl port-forward svc/frontend 8088:80`. |
-
-The frontend image runs Nginx as root to bind port `80`; this keeps the existing
-Docker/AWS image compatible. Hardening it would mean switching to an
-unprivileged Nginx image and a high port. Ingress is not used because the
-Minikube `ingress` addon is disabled; the NodePort is the public entry point.
-
-#### Rebuilding an image when `minikube image load` cannot reach Docker
-
-If `minikube image load` fails with `Cannot connect to the Docker daemon`, the stored
-profile metadata is out of sync with the node (it reports Docker while the node runs
-containerd). Save the image, copy the tarball into the node, and import it directly:
-
-```bash
-docker save shoplite-frontend:local -o frontend.tar
-docker cp frontend.tar minikube:/home/docker/frontend.tar
-minikube ssh -- 'sudo ctr -n k8s.io images rm docker.io/library/shoplite-frontend:local'
-minikube ssh -- 'sudo ctr -n k8s.io images import /home/docker/frontend.tar'
-minikube ssh -- 'rm -f /home/docker/frontend.tar'
-kubectl -n shoplite rollout restart deployment/frontend
-```
-
-Use the same steps for `shoplite-catalog:local`, `shoplite-inventory:local` or
-`shoplite-orders:local`. `minikube image ls` can look empty even when the image is
-present; check the node runtime with `minikube ssh -- sudo crictl images`.
+| `Pending` Pod after scaling | The node is full. Lower the requests or the HPA maximum; the default orders request is 512Mi. |
+| HPA shows `<unknown>` | metrics-server is not ready, or the target container has no CPU request. Check `kubectl top pods -n shoplite`. |
+| Traefik `EXTERNAL-IP` stays `<pending>` | MetalLB is not running, the pool has no free address, or there is no `L2Advertisement`. Check `kubectl -n metallb-system get pods` and `kubectl get ipaddresspool -A`. |
+| `http://shoplite.test` does not open | The MetalLB VIP is not routable from the host. Run `minikube tunnel -p shoplite` or use the port-forward fallback. |
+| Catalog/orders return `503` | PostgreSQL is not ready. Check `kubectl -n shoplite logs postgres-0`. |
+| Backup Job fails | Check that the `shoplite-db` Secret exists and that `db-backups` is `Bound`; inspect `kubectl -n shoplite logs job/<job>`. |
+| Pods cannot resolve Service names | The NetworkPolicies allow DNS to `kube-system/kube-dns`. If you renamed CoreDNS labels, update `k8s/networkpolicies/networkpolicies.yaml`. |
+| All Pods are `Error` after Docker Desktop restarts | The container sandbox is stale. Run `minikube stop -p shoplite` and `minikube start -p shoplite`; PVC data is preserved. |
 
 ### Clean up
 
 Stop the workloads but keep the database volume and Secret:
 
 ```bash
+kubectl -n shoplite scale deployment/loadgen --replicas=0
 kubectl -n shoplite delete deployment frontend catalog inventory orders
 kubectl -n shoplite delete statefulset postgres
 kubectl -n shoplite delete service --all
-# Re-deploy later with: kubectl apply -k k8s/
 ```
 
-Delete the whole deployment, including the PVC and **all database data**:
+Delete the whole deployment, including the PVCs and **all database and backup
+data**:
 
 ```bash
 kubectl delete -k k8s/
 ```
 
-> **Warning:** `kubectl delete -k k8s/` includes the namespace, so the PVC and
+> **Warning:** `kubectl delete -k k8s/` includes the namespace, so the PVCs and
 > every order/product/stock row are deleted with it. The generated
 > `k8s/database/secret.yaml` stays on disk (git-ignored).
 
 To remove everything, including the local cluster:
 
 ```bash
-minikube delete -p minikube
+minikube delete -p shoplite
 ```
-
-## TODO (the actual project)
-
-- [ ] Dockerfiles + `.dockerignore` for each service
-- [ ] `frontend/nginx.conf` (template with `SERVER_NAME`, `/api/*` proxying, default `444` server)
-- [ ] `scripts/up.sh`, `scripts/down.sh`
-- [ ] `scripts/push.sh`, `scripts/deploy.sh`
-- [ ] `.github/workflows/ci.yml`, `deploy.yml`
-- [ ] `docs/evidence/`

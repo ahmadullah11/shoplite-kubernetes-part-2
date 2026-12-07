@@ -1,0 +1,63 @@
+# Settings for the local minikube profile "shoplite".
+#
+# Use this file for every local install/upgrade:
+#
+#   helm upgrade --install shoplite charts/shoplite \
+#     --namespace shoplite --create-namespace \
+#     -f charts/shoplite/values-local.yaml
+#
+# The images are built locally and loaded with `minikube image load`, so there
+# is no registry and no pull Secret. The two PVCs already exist from the native
+# deployment, so create=false adopts them instead of trying to create them.
+global:
+  environment: local
+
+images:
+  frontend:
+    registry: ""
+    tag: local
+  catalog:
+    registry: ""
+    tag: local
+  inventory:
+    registry: ""
+    tag: local
+  orders:
+    registry: ""
+    tag: local
+
+imagePullSecrets:
+  enabled: false
+
+postgres:
+  persistence:
+    create: false
+    existingClaim: postgres-data
+    storageClass: standard
+
+backup:
+  persistence:
+    create: false
+    existingClaim: db-backups
+    storageClass: standard
+  schedule: "0 2 * * *"
+  timeZone: Asia/Karachi
+  retention: 7
+
+ingress:
+  className: traefik
+  host: shoplite.test
+  controllerNamespace: traefik
+
+hpa:
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 60
+  scaleDownStabilizationSeconds: 60
+
+loadgen:
+  replicas: 0
+  config:
+    targetUrl: "http://frontend/api/catalog/products"
+    concurrency: "10"
+    duration: "300s"

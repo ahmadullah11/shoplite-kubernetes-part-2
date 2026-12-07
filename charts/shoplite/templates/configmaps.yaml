@@ -1,0 +1,186 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shoplite-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" . | nindent 4 }}
+    app.kubernetes.io/name: shoplite
+    app.kubernetes.io/component: config
+data:
+  DB_HOST: {{ .Values.config.dbHost | quote }}
+  DB_PORT: {{ .Values.config.dbPort | quote }}
+  DB_NAME: {{ .Values.config.dbName | quote }}
+  DB_USER: {{ .Values.config.dbUser | quote }}
+  CATALOG_URL: {{ .Values.config.catalogUrl | quote }}
+  INVENTORY_URL: {{ .Values.config.inventoryUrl | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" . | nindent 4 }}
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: database
+data:
+  01-init.sql: |
+    CREATE TABLE IF NOT EXISTS products (
+        id    SERIAL PRIMARY KEY,
+        name  TEXT           NOT NULL,
+        price NUMERIC(10, 2) NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS stock (
+        product_id INTEGER PRIMARY KEY REFERENCES products (id),
+        quantity   INTEGER NOT NULL CHECK (quantity >= 0)
+    );
+
+    CREATE TABLE IF NOT EXISTS orders (
+        id         SERIAL PRIMARY KEY,
+        product_id INTEGER        NOT NULL REFERENCES products (id),
+        quantity   INTEGER        NOT NULL CHECK (quantity > 0),
+        total      NUMERIC(10, 2) NOT NULL,
+        created_at TIMESTAMP      NOT NULL DEFAULT now()
+    );
+
+    INSERT INTO products (name, price) VALUES
+        ('Keyboard', 4500),
+        ('Mouse',    1800),
+        ('Monitor', 32000);
+
+    INSERT INTO stock (product_id, quantity) VALUES
+        (1, 20),
+        (2, 50),
+        (3,  5);
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-nginx
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" . | nindent 4 }}
+    app.kubernetes.io/name: frontend
+    app.kubernetes.io/component: frontend
+data:
+  default.conf: |
+    server {
+        listen 80 default_server;
+        listen [::]:80 default_server;
+        server_name _;
+
+        server_tokens off;
+        client_max_body_size 1m;
+
+        root /usr/share/nginx/html;
+        index index.html;
+
+        gzip on;
+        gzip_vary on;
+        gzip_min_length 1024;
+        gzip_proxied any;
+        gzip_types text/plain text/css application/javascript application/json application/xml image/svg+xml;
+
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+
+        access_log /dev/stdout;
+        error_log  /dev/stderr warn;
+
+        location = /healthz {
+            access_log off;
+            default_type text/plain;
+            return 200 "ok\n";
+        }
+
+        location /api/catalog/ {
+            rewrite ^/api/catalog/(.*)$ /$1 break;
+            proxy_pass http://catalog:3000;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_hide_header X-Powered-By;
+            proxy_connect_timeout 3s;
+            proxy_send_timeout 15s;
+            proxy_read_timeout 15s;
+            proxy_intercept_errors on;
+            error_page 502 503 504 = @api_unavailable;
+        }
+
+        location /api/inventory/ {
+            rewrite ^/api/inventory/(.*)$ /$1 break;
+            proxy_pass http://inventory:8081;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_connect_timeout 3s;
+            proxy_send_timeout 15s;
+            proxy_read_timeout 15s;
+            proxy_intercept_errors on;
+            error_page 502 503 504 = @api_unavailable;
+        }
+
+        location /api/orders/ {
+            rewrite ^/api/orders/(.*)$ /$1 break;
+            proxy_pass http://orders:8082;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_connect_timeout 3s;
+            proxy_send_timeout 30s;
+            proxy_read_timeout 30s;
+            proxy_intercept_errors on;
+            error_page 502 503 504 = @api_unavailable;
+        }
+
+        location /api/ {
+            default_type application/json;
+            return 404 '{"error":"unknown API path"}';
+        }
+
+        location @api_unavailable {
+            internal;
+            default_type application/json;
+            add_header Cache-Control "no-store" always;
+            return 503 '{"error":"backend service unavailable"}';
+        }
+
+        location /assets/ {
+            try_files $uri =404;
+            expires 1y;
+            access_log off;
+        }
+
+        location = /index.html {
+            expires -1;
+        }
+
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    }
+{{- if .Values.loadgen.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" . | nindent 4 }}
+    app.kubernetes.io/name: loadgen
+    app.kubernetes.io/component: load-generator
+data:
+  TARGET_URL: {{ .Values.loadgen.config.targetUrl | quote }}
+  CONCURRENCY: {{ .Values.loadgen.config.concurrency | quote }}
+  DURATION: {{ .Values.loadgen.config.duration | quote }}
+{{- end }}
