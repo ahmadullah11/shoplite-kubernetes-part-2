@@ -284,6 +284,11 @@ kubectl -n shoplite describe cronjob db-backup
 kubectl -n shoplite get pvc db-backups
 ```
 
+The CronJob only starts a run within `startingDeadlineSeconds` (600) of the
+scheduled time. On a laptop that is asleep at 02:00, that night's run is
+skipped instead of starting hours late; trigger one by hand or wait for the
+next night.
+
 ### Trigger a backup by hand
 
 ```bash

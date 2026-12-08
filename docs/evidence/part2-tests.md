@@ -201,6 +201,40 @@ Backups on volume: 2
 The file is plain SQL compressed with gzip (`.sql.gz`) on the dedicated
 `db-backups` PVC.
 
+### 10b. The CronJob schedule fires automatically
+
+The 02:00 run on 2026-12-08 did not fire because the laptop was suspended
+overnight; `startingDeadlineSeconds: 600` correctly prevents a very late
+catch-up. To verify the controller and time zone independently, the schedule
+was temporarily set to every minute:
+
+```console
+$ kubectl patch cronjob db-backup -n shoplite --type merge \
+    --patch-file cronjob-every-minute.json
+cronjob.batch/db-backup patched
+
+$ kubectl get cronjob -n shoplite db-backup
+NAME        SCHEDULE      TIMEZONE       SUSPEND   ACTIVE   LAST SCHEDULE   AGE
+db-backup   */1 * * * *   Asia/Karachi   False     1        9s              11h
+
+$ kubectl logs -n shoplite job/db-backup-29945128
+Creating PostgreSQL backup: /backups/shopdb-2026-12-08-1028.sql.gz
+Backup complete: /backups/shopdb-2026-12-08-1028.sql.gz (1149 bytes)
+Removing old backup: /backups/shopdb-2026-12-07-2304.sql.gz
+Backups on volume: 7
+
+$ kubectl get cronjob -n shoplite db-backup -o jsonpath='{.status}'
+{"lastScheduleTime":"2026-12-08T05:28:00Z","lastSuccessfulTime":"2026-12-08T05:28:15Z"}
+```
+
+The schedule was then restored to `0 2 * * *`:
+
+```console
+$ kubectl get cronjob -n shoplite db-backup
+NAME        SCHEDULE    TIMEZONE       SUSPEND   ACTIVE   LAST SCHEDULE
+db-backup   0 2 * * *   Asia/Karachi   False     0        24s
+```
+
 ## 11. The backup restores into `restore_check`
 
 ```console
