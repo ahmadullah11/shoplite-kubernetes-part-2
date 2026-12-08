@@ -1,0 +1,30 @@
+# Runtime configuration for the load generator.
+#
+# The Deployment consumes these three keys with envFrom, so changing them here
+# changes the load without rebuilding the image. The load generator calls the
+# frontend Service from inside the cluster, exactly like real user traffic; the
+# path decides which backend is put under pressure:
+#
+#   http://frontend/api/catalog/products      -> catalog
+#   http://frontend/api/inventory/stock/1     -> inventory
+#   http://frontend/api/orders/orders         -> orders
+#
+# CONCURRENCY is the number of parallel wget workers; DURATION is how long one
+# burst runs before it starts again (s, m or h suffix; plain seconds also work).
+# The default is deliberately modest for a laptop. Start the generator with:
+#
+#   kubectl scale deployment/loadgen -n shoplite --replicas=1
+#   kubectl scale deployment/loadgen -n shoplite --replicas=0
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen-config
+  namespace: shoplite
+  labels:
+    app.kubernetes.io/name: loadgen
+    app.kubernetes.io/component: load-generator
+    app.kubernetes.io/part-of: shoplite
+data:
+  TARGET_URL: "http://frontend/api/catalog/products"
+  CONCURRENCY: "10"
+  DURATION: "300s"

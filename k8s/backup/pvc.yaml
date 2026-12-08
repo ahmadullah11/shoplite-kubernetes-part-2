@@ -1,0 +1,21 @@
+# Dedicated persistent volume for PostgreSQL dumps.
+#
+# This claim is intentionally separate from postgres-data: backups must survive
+# even if the database Pod is rebuilt, and the backup Job must never mount the
+# live database volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: db-backups
+  namespace: shoplite
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: backup
+    app.kubernetes.io/part-of: shoplite
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 1Gi

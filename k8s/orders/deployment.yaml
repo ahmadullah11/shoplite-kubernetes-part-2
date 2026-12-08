@@ -16,7 +16,7 @@ metadata:
     app.kubernetes.io/component: backend
     app.kubernetes.io/part-of: shoplite
 spec:
-  replicas: 1
+  # No replicas field: the HPA owns the replica count.
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
@@ -82,7 +82,10 @@ spec:
             # The JVM respects the container memory limit. 50% of 1Gi leaves
             # room for metaspace, code cache and thread stacks.
             - name: JAVA_TOOL_OPTIONS
-              value: "-XX:MaxRAMPercentage=50.0"
+              # MaxRAMPercentage sizes the heap from the 768Mi limit. The
+              # entropy source avoids slow SecureRandom/trust-store startup on
+              # a freshly booted node with little entropy.
+              value: "-XX:MaxRAMPercentage=50.0 -Djava.security.egd=file:/dev/urandom"
             - name: DB_HOST
               valueFrom:
                 configMapKeyRef:
@@ -122,9 +125,11 @@ spec:
             httpGet:
               path: /health
               port: http
+            # Spring Boot can take several minutes to start on a busy local
+            # node; allow up to 6 minutes before restarting the container.
             periodSeconds: 2
             timeoutSeconds: 3
-            failureThreshold: 40
+            failureThreshold: 180
           readinessProbe:
             httpGet:
               path: /health
@@ -144,12 +149,13 @@ spec:
               exec:
                 command: ["sh", "-c", "sleep 5"]
           resources:
+            # CPU request is the HPA baseline: 60% of 250m = 150m per Pod.
             requests:
-              cpu: 200m
-              memory: 384Mi
+              cpu: 250m
+              memory: 512Mi
             limits:
               cpu: "1"
-              memory: 1Gi
+              memory: 768Mi
           securityContext:
             # uid/gid from the image: uid=100(spring) gid=101(spring).
             runAsNonRoot: true

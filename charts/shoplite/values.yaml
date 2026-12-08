@@ -1,0 +1,183 @@
+# Default values for the ShopLite Helm chart.
+#
+# Cluster-specific settings belong in values-local.yaml, not in the templates.
+# The chart never creates the database Secret; it references an existing one.
+
+# Optional image pull Secret (for a private registry / ECR).
+imagePullSecrets:
+  enabled: false
+  name: ""
+
+secret:
+  existingSecret: shoplite-db
+  passwordKey: password
+
+config:
+  dbHost: postgres
+  dbPort: "5432"
+  dbName: shopdb
+  dbUser: shop
+  catalogUrl: http://catalog:3000
+  inventoryUrl: http://inventory:8081
+
+# Every image names a registry, repository and explicit tag. An empty registry
+# means the image is local to the node (loaded with `minikube image load`).
+images:
+  frontend:
+    registry: ""
+    repository: shoplite-frontend
+    tag: local
+    pullPolicy: IfNotPresent
+  catalog:
+    registry: ""
+    repository: shoplite-catalog
+    tag: local
+    pullPolicy: IfNotPresent
+  inventory:
+    registry: ""
+    repository: shoplite-inventory
+    tag: local
+    pullPolicy: IfNotPresent
+  orders:
+    registry: ""
+    repository: shoplite-orders
+    tag: local
+    pullPolicy: IfNotPresent
+  postgres:
+    registry: ""
+    repository: postgres
+    tag: "17-alpine"
+    pullPolicy: IfNotPresent
+  loadgen:
+    registry: ""
+    repository: busybox
+    tag: "1.36"
+    pullPolicy: IfNotPresent
+  backup:
+    registry: ""
+    repository: postgres
+    tag: "17-alpine"
+    pullPolicy: IfNotPresent
+
+frontend:
+  # Used only when hpa.enabled is false.
+  replicas: 2
+  service:
+    type: ClusterIP
+    port: 80
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+catalog:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+inventory:
+  replicas: 2
+  resources:
+    # Tuned from the brief's 50m start: idle usage is ~55m on this node, so a
+    # 150m request keeps the HPA at two replicas until real load arrives.
+    requests:
+      cpu: 150m
+      memory: 32Mi
+    limits:
+      cpu: 250m
+      memory: 64Mi
+
+orders:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+
+postgres:
+  replicas: 1
+  persistence:
+    # Set create=false to reuse an existing claim (for example, when adopting
+    # the native deployment without touching the database volume).
+    create: true
+    existingClaim: postgres-data
+    size: 1Gi
+    storageClass: standard
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+hpa:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 60
+  scaleDownStabilizationSeconds: 60
+  ordersScaleUpStabilizationSeconds: 60
+
+ingress:
+  enabled: true
+  className: traefik
+  host: shoplite.test
+  path: /
+  pathType: Prefix
+  # Namespace where the Traefik controller runs; used by the frontend
+  # NetworkPolicy to allow only the ingress controller in.
+  controllerNamespace: traefik
+
+networkPolicies:
+  enabled: true
+
+loadgen:
+  enabled: true
+  # 0 in Git: start it by hand with kubectl scale.
+  replicas: 0
+  resources:
+    requests:
+      cpu: 100m
+      memory: 32Mi
+    limits:
+      cpu: "1"
+      memory: 128Mi
+  config:
+    targetUrl: "http://frontend/api/catalog/products"
+    concurrency: "10"
+    duration: "300s"
+
+backup:
+  enabled: true
+  schedule: "0 2 * * *"
+  timeZone: Asia/Karachi
+  # Keep only the newest N dump files.
+  retention: 7
+  concurrencyPolicy: Forbid
+  backoffLimit: 1
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  persistence:
+    create: true
+    existingClaim: db-backups
+    size: 1Gi
+    storageClass: standard
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi

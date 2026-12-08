@@ -1,0 +1,121 @@
+# Horizontal Pod Autoscalers for the four ShopLite workloads.
+#
+# The CPU target is a percentage of each container's CPU *request*, so the
+# Deployment requests must be realistic. They are defined in the Deployment
+# manifests; keep the two in sync when tuning.
+#
+# scaleDown.stabilizationWindowSeconds: 60 means the HPA waits one minute of
+# consistently low utilization before removing replicas. This avoids flapping
+# when traffic arrives in bursts, and makes the scale-down visible during a
+# demo instead of waiting for the default five minutes.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: frontend
+  namespace: shoplite
+  labels:
+    app.kubernetes.io/name: frontend
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: shoplite
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: frontend
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: catalog
+  namespace: shoplite
+  labels:
+    app.kubernetes.io/name: catalog
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: shoplite
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: catalog
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: inventory
+  namespace: shoplite
+  labels:
+    app.kubernetes.io/name: inventory
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: shoplite
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: inventory
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: orders
+  namespace: shoplite
+  labels:
+    app.kubernetes.io/name: orders
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: shoplite
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: orders
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    # Spring Boot burns CPU while it starts. Waiting 60s before scaling up
+    # stops a Java startup spike from adding replicas for no reason.
+    scaleUp:
+      stabilizationWindowSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 60

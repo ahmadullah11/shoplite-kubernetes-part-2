@@ -1,0 +1,40 @@
+{{- if .Values.hpa.enabled }}
+{{- $root := . -}}
+{{- range $name := list "frontend" "catalog" "inventory" "orders" }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+    {{- if eq $name "frontend" }}
+    app.kubernetes.io/component: frontend
+    {{- else }}
+    app.kubernetes.io/component: backend
+    {{- end }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $name }}
+  minReplicas: {{ $root.Values.hpa.minReplicas }}
+  maxReplicas: {{ $root.Values.hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $root.Values.hpa.targetCPUUtilizationPercentage }}
+  behavior:
+    {{- if and (eq $name "orders") $root.Values.hpa.ordersScaleUpStabilizationSeconds }}
+    scaleUp:
+      stabilizationWindowSeconds: {{ $root.Values.hpa.ordersScaleUpStabilizationSeconds }}
+    {{- end }}
+    scaleDown:
+      stabilizationWindowSeconds: {{ $root.Values.hpa.scaleDownStabilizationSeconds }}
+{{- end }}
+{{- end }}

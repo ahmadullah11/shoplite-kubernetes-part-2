@@ -1,0 +1,89 @@
+{{- if .Values.loadgen.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" . | nindent 4 }}
+    app.kubernetes.io/name: loadgen
+    app.kubernetes.io/component: load-generator
+spec:
+  replicas: {{ .Values.loadgen.replicas }}
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loadgen
+      {{- include "shoplite.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loadgen
+        {{- include "shoplite.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: load-generator
+        {{- include "shoplite.labels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 10
+      {{- include "shoplite.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: loadgen
+          image: {{ include "shoplite.image" .Values.images.loadgen }}
+          imagePullPolicy: {{ .Values.images.loadgen.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: loadgen-config
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -u
+
+              : "${TARGET_URL:=http://frontend/api/catalog/products}"
+              : "${CONCURRENCY:=10}"
+              : "${DURATION:=300s}"
+
+              case "$DURATION" in
+                *s) RUN_SECONDS="${DURATION%s}" ;;
+                *m) RUN_SECONDS=$(( ${DURATION%m} * 60 )) ;;
+                *h) RUN_SECONDS=$(( ${DURATION%h} * 3600 )) ;;
+                *)  RUN_SECONDS="$DURATION" ;;
+              esac
+              case "$RUN_SECONDS" in ''|*[!0-9]*) RUN_SECONDS=300 ;; esac
+              [ "$RUN_SECONDS" -gt 0 ] || RUN_SECONDS=300
+              case "$CONCURRENCY" in ''|*[!0-9]*) CONCURRENCY=10 ;; esac
+              [ "$CONCURRENCY" -gt 0 ] || CONCURRENCY=10
+
+              log() { printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
+
+              worker() {
+                while [ "$(date +%s)" -lt "$END" ]; do
+                  wget -q -T 10 -O /dev/null "$TARGET_URL" || true
+                done
+              }
+
+              while true; do
+                END=$(( $(date +%s) + RUN_SECONDS ))
+                log "starting burst: ${CONCURRENCY} workers for ${RUN_SECONDS}s -> ${TARGET_URL}"
+                i=1
+                while [ "$i" -le "$CONCURRENCY" ]; do
+                  worker &
+                  i=$((i + 1))
+                done
+                wait
+                log "burst complete -> ${TARGET_URL}"
+                sleep 1
+              done
+          resources:
+            {{- toYaml .Values.loadgen.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

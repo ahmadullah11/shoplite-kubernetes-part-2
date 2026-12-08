@@ -1,0 +1,15 @@
+apiVersion: v2
+name: shoplite
+description: ShopLite microservices on Kubernetes, including Traefik ingress, HPAs, load generator and nightly PostgreSQL backups
+type: application
+version: 0.2.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.27.0-0"
+keywords:
+  - shoplite
+  - microservices
+  - minikube
+  - autoscaling
+  - backup
+maintainers:
+  - name: ShopLite DevOps Bootcamp

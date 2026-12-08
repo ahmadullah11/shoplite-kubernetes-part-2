@@ -12,7 +12,7 @@ metadata:
     app.kubernetes.io/component: backend
     app.kubernetes.io/part-of: shoplite
 spec:
-  replicas: 1
+  # No replicas field: the HPA owns the replica count.
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
@@ -133,12 +133,13 @@ spec:
               exec:
                 command: ["sh", "-c", "sleep 5"]
           resources:
+            # CPU request is the HPA baseline: 60% of 100m = 60m per Pod.
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 100m
+              memory: 128Mi
             limits:
-              cpu: 250m
-              memory: 192Mi
+              cpu: 500m
+              memory: 256Mi
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000

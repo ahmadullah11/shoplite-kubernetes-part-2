@@ -1,0 +1,142 @@
+{{- if .Values.backup.enabled }}
+{{- if .Values.backup.persistence.create }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.backup.persistence.existingClaim }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" . | nindent 4 }}
+    app: db-backup
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: backup
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ .Values.backup.persistence.storageClass | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.backup.persistence.size }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shoplite.labels" . | nindent 4 }}
+    app: db-backup
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  {{- if .Values.backup.timeZone }}
+  timeZone: {{ .Values.backup.timeZone | quote }}
+  {{- end }}
+  concurrencyPolicy: {{ .Values.backup.concurrencyPolicy }}
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: {{ .Values.backup.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.backup.failedJobsHistoryLimit }}
+  jobTemplate:
+    metadata:
+      labels:
+        app: db-backup
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/component: backup
+        {{- include "shoplite.labels" . | nindent 8 }}
+    spec:
+      backoffLimit: {{ .Values.backup.backoffLimit }}
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: db-backup
+            app.kubernetes.io/name: postgres
+            app.kubernetes.io/component: backup
+            {{- include "shoplite.labels" . | nindent 12 }}
+        spec:
+          restartPolicy: OnFailure
+          terminationGracePeriodSeconds: 30
+          {{- include "shoplite.imagePullSecrets" . | nindent 10 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: pg-dump
+              image: {{ include "shoplite.image" .Values.images.backup }}
+              imagePullPolicy: {{ .Values.images.backup.pullPolicy }}
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  set -o pipefail
+
+                  TS="$(date '+%Y-%m-%d-%H%M')"
+                  FILE="/backups/shopdb-${TS}.sql.gz"
+                  TMP="${FILE}.tmp"
+
+                  echo "Creating PostgreSQL backup: ${FILE}"
+                  pg_dump --no-owner --no-privileges | gzip -9 > "${TMP}"
+                  gzip -t "${TMP}"
+                  mv "${TMP}" "${FILE}"
+                  chmod 600 "${FILE}"
+                  echo "Backup complete: ${FILE} ($(wc -c < "${FILE}") bytes)"
+
+                  RETENTION="{{ .Values.backup.retention }}"
+                  COUNT="$(ls -1 /backups/shopdb-*.sql.gz 2>/dev/null | wc -l)"
+                  if [ "${COUNT}" -gt "${RETENTION}" ]; then
+                    KEEP=$((RETENTION + 1))
+                    ls -1t /backups/shopdb-*.sql.gz | tail -n +${KEEP} | while IFS= read -r old; do
+                      echo "Removing old backup: ${old}"
+                      rm -f "${old}"
+                    done
+                  fi
+                  echo "Backups on volume: $(ls -1 /backups/shopdb-*.sql.gz | wc -l)"
+              env:
+                - name: TZ
+                  value: {{ .Values.backup.timeZone | default "UTC" | quote }}
+                - name: PGHOST
+                  value: postgres
+                - name: PGPORT
+                  value: "5432"
+                - name: PGDATABASE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: shoplite-config
+                      key: DB_NAME
+                - name: PGUSER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: shoplite-config
+                      key: DB_USER
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.secret.existingSecret }}
+                      key: {{ .Values.secret.passwordKey }}
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                {{- toYaml .Values.backup.resources | nindent 16 }}
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ .Values.backup.persistence.existingClaim }}
+            - name: tmp
+              emptyDir: {}
+{{- end }}
